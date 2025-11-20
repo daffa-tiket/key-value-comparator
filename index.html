@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Consul Keys Comparator — Simple</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    body { padding: 24px; }
+    .file-box { min-height: 120px; }
+    pre { white-space: pre-wrap; }
+    .badge-key { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, "Fira Code", "Roboto Mono", monospace; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1 class="h3 mb-3">Consul Keys Comparator — Simple</h1>
+    <p class="text-muted">Upload beberapa file atau paste teksnya. Tool ini bakal cari daftar key tiap file dan tunjukin key yang cuma ada di file lain (alias yang <em>gapunya</em>).</p>
+
+    <div class="mb-3">
+      <label class="form-label">Upload files (boleh multiple)</label>
+      <input id="fileInput" class="form-control" type="file" multiple accept=".txt,.json,.yaml,.yml" />
+    </div>
+
+    <div class="mb-3">
+      <button id="addTextBtn" class="btn btn-outline-primary btn-sm">+ Add manual text</button>
+      <button id="compareBtn" class="btn btn-primary ms-2">Compare</button>
+      <button id="clearBtn" class="btn btn-danger ms-2">Clear all</button>
+    </div>
+
+    <div id="filesArea" class="mb-4"></div>
+
+    <h5>Result</h5>
+    <div id="resultArea" class="border p-3 rounded file-box bg-light"></div>
+
+    <hr>
+    <p class="text-muted small">Supported formats: JSON (object), plain key=value lines, or YAML-ish lines. JSON objects will be flattened using dot.notation.</p>
+  </div>
+
+<script>
+// helper: flatten JSON object into dot-notated keys
+function flatten(obj, prefix = '') {
+  const keys = [];
+  if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+    for (const k of Object.keys(obj)) {
+      const val = obj[k];
+      const newPref = prefix ? prefix + '.' + k : k;
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        keys.push(...flatten(val, newPref));
+      } else {
+        keys.push(newPref);
+      }
+    }
+  } else if (Array.isArray(obj)) {
+    // arrays: include indices
+    obj.forEach((v, i) => {
+      const newPref = prefix + '[' + i + ']';
+      if (v && typeof v === 'object') {
+        keys.push(...flatten(v, newPref));
+      } else {
+        keys.push(newPref);
+      }
+    });
+  }
+  return keys;
+}
+
+function parseKeysFromText(text) {
+  text = text.replace(/\r\n/g, '\n');
+  // try parse JSON
+  try {
+    const js = JSON.parse(text);
+    const f = flatten(js);
+    return new Set(f);
+  } catch (e) {
+    // not JSON, fallback to line-based parsing
+  }
+  const keys = new Set();
+  const lines = text.split('\n');
+  for (let raw of lines) {
+    let line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('#') || line.startsWith('//')) continue; // comments
+    // if YAML-ish "key: value"
+    const colonIdx = line.indexOf(':');
+    const eqIdx = line.indexOf('=');
+    if (colonIdx > 0 && (eqIdx === -1 || colonIdx < eqIdx)) {
+      const k = line.slice(0, colonIdx).trim();
+      if (k) keys.add(k);
+      continue;
+    }
+    if (eqIdx > 0) {
+      const k = line.slice(0, eqIdx).trim();
+      if (k) keys.add(k);
+      continue;
+    }
+    // fallback: whole line as key (useful for plain lists)
+    keys.add(line);
+  }
+  return keys;
+}
+
+// UI
+const filesArea = document.getElementById('filesArea');
+const fileInput = document.getElementById('fileInput');
+const addTextBtn = document.getElementById('addTextBtn');
+const compareBtn = document.getElementById('compareBtn');
+const resultArea = document.getElementById('resultArea');
+const clearBtn = document.getElementById('clearBtn');
+
+let fileWidgets = []; // {name, getText}
+
+function addTextWidget(name = 'text ' + (fileWidgets.length + 1), content = '') {
+  const id = 'fw-' + Math.random().toString(36).slice(2,9);
+  const wrapper = document.createElement('div');
+  wrapper.className = 'card mb-3';
+  wrapper.innerHTML = `
+    <div class="card-body">
+      <div class="d-flex justify-content-between align-items-start mb-2">
+        <div>
+          <strong class="me-2">${name}</strong>
+          <small class="text-muted">(manual)</small>
+        </div>
+        <div>
+          <button class="btn btn-sm btn-outline-secondary copyBtn">Copy</button>
+          <button class="btn btn-sm btn-outline-danger ms-1 removeBtn">Remove</button>
+        </div>
+      </div>
+      <textarea class="form-control file-text" rows="6">${content}</textarea>
+    </div>
+  `;
+  filesArea.appendChild(wrapper);
+  const textarea = wrapper.querySelector('.file-text');
+  const copyBtn = wrapper.querySelector('.copyBtn');
+  const removeBtn = wrapper.querySelector('.removeBtn');
+  copyBtn.addEventListener('click', () => {
+    textarea.select();
+    document.execCommand('copy');
+  });
+  removeBtn.addEventListener('click', () => {
+    filesArea.removeChild(wrapper);
+    fileWidgets = fileWidgets.filter(w => w.id !== id);
+  });
+  const widget = {
+    id, name, getText: () => textarea.value
+  };
+  fileWidgets.push(widget);
+  return widget;
+}
+
+addTextBtn.addEventListener('click', () => addTextWidget());
+
+fileInput.addEventListener('change', (ev) => {
+  const files = ev.target.files;
+  for (const f of files) {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const txt = e.target.result;
+      addUploadedWidget(f.name, txt);
+    };
+    reader.readAsText(f);
+  }
+  // reset so same files can be reselected
+  fileInput.value = '';
+});
+
+function addUploadedWidget(filename, content) {
+  const id = 'fw-' + Math.random().toString(36).slice(2,9);
+  const wrapper = document.createElement('div');
+  wrapper.className = 'card mb-3 border-success';
+  wrapper.innerHTML = `
+    <div class="card-body">
+      <div class="d-flex justify-content-between align-items-start mb-2">
+        <div>
+          <strong class="me-2">${filename}</strong>
+          <small class="text-success">(uploaded)</small>
+        </div>
+        <div>
+          <button class="btn btn-sm btn-outline-secondary copyBtn">Copy</button>
+          <button class="btn btn-sm btn-outline-danger ms-1 removeBtn">Remove</button>
+        </div>
+      </div>
+      <textarea class="form-control file-text" rows="6">${escapeHtml(content)}</textarea>
+    </div>
+  `;
+  filesArea.appendChild(wrapper);
+  const textarea = wrapper.querySelector('.file-text');
+  const copyBtn = wrapper.querySelector('.copyBtn');
+  const removeBtn = wrapper.querySelector('.removeBtn');
+  copyBtn.addEventListener('click', () => {
+    textarea.select();
+    document.execCommand('copy');
+  });
+  removeBtn.addEventListener('click', () => {
+    filesArea.removeChild(wrapper);
+    fileWidgets = fileWidgets.filter(w => w.id !== id);
+  });
+  const widget = {
+    id, name: filename, getText: () => textarea.value
+  };
+  fileWidgets.push(widget);
+  return widget;
+}
+
+function escapeHtml(unsafe) {
+  return unsafe.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+compareBtn.addEventListener('click', doCompare);
+clearBtn.addEventListener('click', () => {
+  filesArea.innerHTML = '';
+  resultArea.innerHTML = '';
+  fileWidgets = [];
+});
+
+function doCompare() {
+  resultArea.innerHTML = '';
+  if (fileWidgets.length < 2) {
+    resultArea.innerHTML = '<div class="text-warning">Tambah minimal 2 file / text biar bisa compare.</div>';
+    return;
+  }
+  // build map name -> set(keys)
+  const map = [];
+  for (const w of fileWidgets) {
+    const txt = w.getText();
+    const keys = parseKeysFromText(txt);
+    map.push({name: w.name, keys});
+  }
+  // compute for each file: for each other file, list other.keys - this.keys
+  const out = [];
+  for (let i = 0; i < map.length; i++) {
+    const base = map[i];
+    const lines = [];
+    for (let j = 0; j < map.length; j++) {
+      if (i === j) continue;
+      const other = map[j];
+      const diff = [...other.keys].filter(k => !base.keys.has(k));
+      if (diff.length > 0) {
+        lines.push({from: other.name, keys: diff});
+      }
+    }
+    out.push({name: base.name, missingFrom: lines});
+  }
+
+  // render
+  const wrapper = document.createElement('div');
+  for (const item of out) {
+    const card = document.createElement('div');
+    card.className = 'mb-3';
+    const title = document.createElement('div');
+    title.innerHTML = `<strong>${escapeHtml(item.name)}</strong>`;
+    card.appendChild(title);
+    if (item.missingFrom.length === 0) {
+      const ok = document.createElement('div');
+      ok.className = 'text-success small';
+      ok.textContent = 'Tidak ada key unik di file lain. (cukup lengkap)';
+      card.appendChild(ok);
+    } else {
+      for (const m of item.missingFrom) {
+        const p = document.createElement('div');
+        p.className = 'small mt-2';
+        const keysShort = m.keys.slice(0, 200); // cap length
+        p.innerHTML = `gapunya key <span class="badge bg-secondary badge-key">${escapeHtml(keysShort.join(', '))}</span> dari <strong>${escapeHtml(m.from)}</strong>`;
+        card.appendChild(p);
+      }
+    }
+    wrapper.appendChild(card);
+  }
+  resultArea.appendChild(wrapper);
+}
+
+// start with two manual areas to make it easy
+addTextWidget('text consul 1');
+addTextWidget('text consul 2');
+
+</script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
